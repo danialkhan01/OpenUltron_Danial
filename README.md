@@ -36,6 +36,7 @@ Wake it with **"Ultron"**. Ask, and it answers out loud. Say **"pilot mode"**, a
 | 👀 *"Ultron, what's on my screen?"* | A **local** vision model looks and explains. The screenshot never leaves your PC. |
 | 📧 *"Ultron, any new mail from my boss?"* | Reads your Gmail and can draft a reply. It never sends mail on its own. |
 | 🎟️ *(example)* *"Pilot mode. Find flights from Hyderabad to Delhi this Friday."* | Opens the travel site, types the cities and date, hits **Search**. You pick the seat and pay. |
+| 🧠 *"Ultron, research the best heat pumps for a small house."* | Searches, reads and compares several pages, then gives you a full answer. |
 | ✍️ *(example)* *"Pilot mode. Post on X: I just taught my PC to listen to me."* | Writes the post in your open X tab, then waits for your **"yes"** before it hits Post. |
 | 🎵 *(example)* *"Pilot mode. Open YouTube and play lo-fi music."* | Switches to YouTube, searches, clicks play. |
 
@@ -243,6 +244,18 @@ GEMINI_API_KEY=your-key
 | `custom` | `ULTRON_API_KEY`, plus `ULTRON_API_BASE=https://…/v1` | set `ULTRON_BRAIN_MODEL` |
 
 `custom` covers any other OpenAI-compatible service (Groq, Mistral, Together, LM Studio and so on). `ULTRON_BRAIN_MODEL=<model>` picks another model from your provider. If the provider fails, Ultron falls back to your local Ollama model. One provider at a time: for automatic failover between several, use OmniRoute.
+
+### Deep mode: longer, researched answers
+
+Everyday replies are one or two sentences. Say **"think hard"**, **"research …"**, **"explain … in detail"** or **"write me a plan for …"** and Ultron takes its time: it searches, opens and compares the pages it finds, reads your files, and gives a full answer. It can also save what it wrote as a new note in `Documents/Ultron`.
+
+With `ULTRON_PROVIDER=nvidia` these requests use the free `nvidia/nemotron-3.5-super-vl-120b-a12b`. Everywhere else they use your normal model until you pick another one from the same provider:
+
+```ini
+ULTRON_DEEP_MODEL=claude-opus-5-6
+```
+
+Everyday requests keep the fast model, so only deep ones cost more. The text of a page or file it reads goes to that model. To read PDFs, run `uv pip install pdfplumber` once.
 
 ## 5. Your keys file
 

@@ -478,7 +478,8 @@ _GUARD_DESKTOP = (
 _GUARD_CORE_TOOLS = (
     "You also have memory (remember, recall, forget), reminders (set_reminder, list_reminders, cancel_reminder), "
     "Google Calendar (calendar_events, add_calendar_event), morning_brief, read_screen (private, local), "
-    "media_control, set_brightness, files (find_files, open_file, move_file), read_clipboard, lock_pc and power. "
+    "media_control, set_brightness, files (find_files, open_file, move_file, read_file), read_webpage (the full text of a search result), "
+    "save_note, read_clipboard, lock_pc and power. "
 )
 _GUARD_BUGBOUNTY = (
     "For authorized bug-bounty work you have bugbounty_scope (start/show a session for a program the user is "
@@ -544,6 +545,7 @@ def _modules() -> tuple[Any, ...]:
     from ultron.server import (
         assistant_tools,
         browser_control,
+        deep_mode,
         pc_control,
         self_dev,
         sentinel_mode,
@@ -553,6 +555,7 @@ def _modules() -> tuple[Any, ...]:
         pc_control,
         browser_control,
         assistant_tools,
+        deep_mode,
         sentinel_mode,
         self_dev,
     ]
@@ -663,13 +666,30 @@ def _local_stream(messages: list[dict[str, Any]]):
     return {"role": "assistant", "content": content}
 
 
-def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
+def _max_tokens(url: str, effort: str | None = None, deep: bool = False) -> int:
+    """Room for one reply. Thinking counts toward it, so models that think need more."""
+    if deep:
+        from ultron.server import deep_mode
+
+        return deep_mode.MAX_TOKENS
+    if "api.anthropic.com" in url:
+        return 4000  # Claude thinks by default: 700 can run out before the first word
+    return 2000 if effort else 700
+
+
+def _chat(
+    messages: list[dict[str, Any]], tools: bool, deep: bool = False
+) -> dict[str, Any]:
     """One non-streamed completion: cloud combo first, local model as backup."""
     global _OMNIROUTE_DOWN_UNTIL
     url, headers, model = _endpoint(CLOUD_MODEL)
     if _skip_dead_omniroute(url, headers):
         return _local(messages)
-    body: dict[str, Any] = {"model": model, "messages": messages, "max_tokens": 700}
+    body: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": _max_tokens(url, deep=deep),
+    }
     if not headers:  # OmniRoute; providers differ on reasoning_effort, so only there
         body["reasoning_effort"] = "none"
     if tools:
@@ -703,6 +723,7 @@ def _chat_stream(  # -> Generator[str, None, dict]
     own_browser: bool = True,
     model: str = BRAIN_MODEL,
     effort: str | None = None,
+    deep: bool = False,
 ):
     """Streamed completion with tools: yields text deltas, returns the full
     message (content + tool_calls). The combo, then the local model, if it fails first."""
@@ -713,7 +734,7 @@ def _chat_stream(  # -> Generator[str, None, dict]
     body = {
         "model": model_id,
         "messages": messages,
-        "max_tokens": 2000 if effort else 700,  # thinking counts toward the limit
+        "max_tokens": _max_tokens(url, effort, deep),
         "reasoning_effort": effort or os.environ.get("ULTRON_BRAIN_EFFORT", "none"),
         "temperature": float(
             os.environ.get("ULTRON_BRAIN_TEMP", "0.2")
@@ -733,8 +754,9 @@ def _chat_stream(  # -> Generator[str, None, dict]
             url,
             json=body,
             headers=headers,
-            # a stalled or down model server hands over sooner
-            timeout=httpx.Timeout(60, connect=2.0, read=20),
+            # a stalled or down model server hands over sooner; a deep request may
+            # think in silence for a while first
+            timeout=httpx.Timeout(60, connect=2.0, read=90 if deep else 20),
         ) as r:
             r.raise_for_status()
             if not headers and url == f"{OMNIROUTE}/v1/chat/completions":
@@ -779,7 +801,11 @@ def _chat_stream(  # -> Generator[str, None, dict]
             raise
         if model != CLOUD_MODEL:
             logger.warning("Brain %s failed (%s); using %s", model, exc, CLOUD_MODEL)
-            return (yield from _chat_stream(messages, own_browser, CLOUD_MODEL, effort))
+            return (
+                yield from _chat_stream(
+                    messages, own_browser, CLOUD_MODEL, effort, deep
+                )
+            )
         if (
             not headers
             and url == f"{OMNIROUTE}/v1/chat/completions"
@@ -863,9 +889,12 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
 
             return json.dumps(app_tracker.usage(args.get("day", "today")))
         if name == "web_search":
-            return untrusted.format(
-                "web search", json.dumps(web_search(args.get("query", "")))
-            )
+            from ultron.server import deep_mode
+
+            hits = web_search(args.get("query", ""))
+            for hit in hits:  # read_webpage may open these
+                deep_mode.allow_links(hit["link"])
+            return untrusted.format("web search", json.dumps(hits))
         if name == "check_email":
             return untrusted.format(
                 "the user's inbox", json.dumps(check_email(args.get("limit", 5)))
@@ -1657,8 +1686,9 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
         yield from pilot_mode.run(conv, last)
         return
 
-    from ultron.server import assistant_tools
+    from ultron.server import assistant_tools, deep_mode
 
+    deep = deep_mode.wants(last)
     facts = assistant_tools.memory_facts()
     memory = (
         (
@@ -1678,8 +1708,12 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
         for m in messages[:-1]
         if m.get("role") == "user" and isinstance(m.get("content"), str)
     ]
+    if deep:
+        guard["content"] += deep_mode.GUARD
+    for words in (*said_before, last):  # links the user gave may be read
+        deep_mode.allow_links(words)
     convo = [guard, *messages]
-    if desktop_control_enabled() and _PC_TASK.search(last):
+    if desktop_control_enabled() and _PC_TASK.search(last) and not deep:
         # A PC/page task gets what Open Skydive's planner gets: the task, what the
         # user said just before (for "it", "the first one") and Ultron's own last
         # steps (in the guard), not the old chat, whose unfinished requests and
@@ -1725,7 +1759,9 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     convo.append(
         {
             "role": "system",
-            "content": f"The user's request now: \u201c{last}\u201d. Do only this. Earlier "
+            "content": deep_mode.NOW.format(last)
+            if deep
+            else f"The user's request now: \u201c{last}\u201d. Do only this. Earlier "
             "turns are finished: never redo or continue them. If it means acting on the PC "
             "or a page, use your tools now ("
             + (
@@ -1748,11 +1784,13 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     # with none, the model took #1 (the site logo) on Amazon 5/5; "low" on the first
     # round only fixed that (4/5) without slowing the clicks that follow.
     page_task = bool(live) and "page open in the user's" in live
-    for _ in range(
-        12
-    ):  # bounded tool rounds (the model often does one click per round)
+    # Only a deep request changes the model or the limits.
+    extra = {"model": deep_mode.model(BRAIN_MODEL), "deep": True} if deep else {}
+    effort = "medium" if deep else "low" if page_task else None
+    # bounded tool rounds (the model often does one click per round)
+    for _ in range(deep_mode.ROUNDS if deep else 12):
         gen = _chat_stream(
-            convo, own_browser, effort="low" if page_task and rounds == 0 else None
+            convo, own_browser, effort=effort if deep or rounds == 0 else None, **extra
         )
         buf, live, muted = "", False, False
         while True:
@@ -1819,7 +1857,8 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
             # "Done." with no tool used) and stops. Tell it once to actually do it.
             if not nudged and (
                 not text  # an empty reply: the user would hear nothing
-                or _ANNOUNCED.search(text)
+                # a long answer may well say "I will"; that isn't an empty promise
+                or (_ANNOUNCED.search(text) and not (deep and len(text) > 300))
                 or (rounds == 0 and _CLAIMED_DONE.match(text))
             ):
                 nudged = True
@@ -1905,7 +1944,7 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
         if conv in _FINAL:
             yield (" " if shown else "") + _FINAL.pop(conv)
             return
-    msg = _chat(convo, tools=False)
+    msg = _chat(convo, tools=False, **({"deep": True} if deep else {}))
     # Out of rounds: never show raw "<tool_call>" text to the user.
     text = re.sub(
         r"<tool_call>.*?(</tool_call>|$)", "", msg.get("content") or "", flags=re.S
