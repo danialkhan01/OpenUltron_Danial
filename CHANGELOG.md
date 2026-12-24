@@ -10,6 +10,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+**Deep mode** (`src/ultron/server/deep_mode.py`). Ask Ultron to "think hard",
+"research", explain "in detail" or write something, and it gives a full answer
+instead of one sentence, with more tool rounds and an optional stronger model
+(`ULTRON_DEEP_MODEL`; free on NVIDIA by default). New tools: `read_webpage` (only
+links you gave or a search returned), `read_file` (text, Word, PDF) and `save_note`
+(new notes in Documents/Ultron). Claude models also get enough tokens to think on
+everyday requests; with 700, a reply could be cut off or empty.
+
 **Vision mode.** Press **Vision mode** (under the core or the eye in the top bar) or
 say "Ultron, vision mode", and your webcam fills the HUD. Show Ultron anything and
 ask: calories in your food, whether the chicken is cooked, how your makeup looks,
